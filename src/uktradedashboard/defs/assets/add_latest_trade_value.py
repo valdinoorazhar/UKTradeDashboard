@@ -2,9 +2,9 @@ import os
 import re
 from pathlib import Path
 
-import clickhouse_connect
 import pandas as pd
 from dotenv import load_dotenv
+from google.cloud import bigquery
 
 import datetime
 
@@ -17,17 +17,11 @@ logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
-TABLE = "TRADE_STAGING.trade"
-
 
 load_dotenv(ROOT_DIR / ".env")
 
-
-def quote_string(value: object) -> str:
-    """Return a ClickHouse string literal."""
-    # Replace " with \" and ' with \'
-    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{escaped}'"
+BQ_DATASET = os.getenv("BQ_DATASET", "TRADE_STAGING")
+BQ_TABLE = os.getenv("BQ_TABLE", "trade")
 
 
 def read_latest_month(workbook: Path, sheet_name: str, month_input: str) -> tuple[str, pd.DataFrame]:
@@ -83,49 +77,65 @@ def read_latest_month(workbook: Path, sheet_name: str, month_input: str) -> tupl
     return month, result
 
 
-def update_values(client, month: str, values: pd.DataFrame, batch_size: int = 500) -> None:
-    # Add the month column to the ClickHouse table if it doesn't exist
-    client.command(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS `{month}` Nullable(Decimal64(4))")
-    logger.info(f"Execute Alter Table for column {month}.")
+def update_values(client: bigquery.Client, month: str, values: pd.DataFrame) -> None:
+    # month is interpolated into DDL/DML, so it must be strictly YYYYMON
+    if not re.fullmatch(r"\d{4}[A-Z]{3}", month):
+        raise ValueError(f"Unexpected month column name: {month}")
 
-    # Update the ClickHouse table in batches
-    for start in range(0, len(values), batch_size):
-        batch = values.iloc[start : start + batch_size]
-        cases = []
-        keys = []
-        for row in batch.itertuples(index=False):
-            commodity = quote_string(row.Commodity)
-            country = quote_string(row.Country)
-            direction = quote_string(row.Direction)
-            value = "NULL" if pd.isna(row.trade_value) else str(float(row.trade_value))
-            cases.append(
-                f"(Commodity = {commodity} AND Country = {country} AND Direction = {direction}), {value}"
-            )
-            keys.append(f"({commodity}, {country}, {direction})")
+    table = f"{client.project}.{BQ_DATASET}.{BQ_TABLE}"
+    temp_table = f"{client.project}.{BQ_DATASET}._tmp_trade_{month}"
 
-        update_expression = "multiIf(" + ", ".join(cases) + ", NULL)"
+    # Add the month column to the BigQuery table if it doesn't exist
+    client.query(f"ALTER TABLE `{table}` ADD COLUMN IF NOT EXISTS `{month}` NUMERIC").result()
+    logger.info(f"Executed Alter Table for column {month}.")
+
+    # Load the new values into a temporary table (auto-expires after 1 hour)
+    rows = [
+        {
+            "Commodity": str(row.Commodity),
+            "Country": str(row.Country),
+            "Direction": str(row.Direction),
+            "trade_value": str(row.trade_value),
+        }
+        for row in values.itertuples(index=False)
+    ]
+    load_config = bigquery.LoadJobConfig(
+        schema=[
+            bigquery.SchemaField("Commodity", "STRING"),
+            bigquery.SchemaField("Country", "STRING"),
+            bigquery.SchemaField("Direction", "STRING"),
+            bigquery.SchemaField("trade_value", "NUMERIC"),
+        ],
+        write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+    )
+    client.load_table_from_json(rows, temp_table, job_config=load_config).result()
+    temp = client.get_table(temp_table)
+    temp.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+    client.update_table(temp, ["expires"])
+
+    try:
         query = f"""
-            ALTER TABLE {TABLE}
-            UPDATE `{month}` = {update_expression}
-            WHERE (Commodity, Country, Direction) IN ({', '.join(keys)})
+            UPDATE `{table}` AS t
+            SET `{month}` = s.trade_value
+            FROM `{temp_table}` AS s
+            WHERE t.Commodity = s.Commodity
+              AND t.Country = s.Country
+              AND t.Direction = s.Direction
         """
-        client.command(query)
-        logger.info(f"Updated batch {start // batch_size + 1} for month {month}.")
+        job = client.query(query)
+        job.result()
+        logger.info(f"Updated {job.num_dml_affected_rows} rows for month {month}.")
+    finally:
+        client.delete_table(temp_table, not_found_ok=True)
 
 
 def main(month_input, workbook, sheet) -> None:
-    client = clickhouse_connect.get_client(
-        host=os.getenv("DB_HOST", "localhost"),
-        port=int(os.getenv("DB_PORT", "18123")),
-        username=os.getenv("DB_USER", "default"),
-        password=os.getenv("DB_PASSWORD", ""),
-        database=os.getenv("DB_NAME", "TRADE_STAGING"),
-    )
+    client = bigquery.Client(project=os.getenv("BQ_PROJECT") or None)
 
     workbook = DATA_DIR / workbook
     month, values = read_latest_month(workbook, sheet, month_input)
     update_values(client, month, values)
-    logger.info(f"Updated {len(values)} rows in {TABLE} from {workbook} rows for {month}.")
+    logger.info(f"Updated {len(values)} rows in {BQ_DATASET}.{BQ_TABLE} from {workbook} for {month}.")
 
 
 if __name__ == "__main__":
