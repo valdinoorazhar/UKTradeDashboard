@@ -9,6 +9,7 @@ dependencies = [
     "dagster>=1.13.27",
     "dagster-webserver>=1.13.27",
     "google-cloud-bigquery>=3.25.0",
+    "google-cloud-storage>=3.18.2",
     "openpyxl>=3.1.5",
     "pandas>=2.2.3",
     "python-dotenv>=1.0.1",
