@@ -1,0 +1,4 @@
+python_logs:
+  managed_python_loggers:
+    - uktradedashboard
+  python_log_level: INFO
