@@ -18,17 +18,6 @@ import datetime
 import logging
 logger = logging.getLogger(__name__)
 
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
-
-load_dotenv(ROOT_DIR / ".env")
-
-BQ_DATASET = os.getenv("BQ_DATASET", "TRADE_STAGING")
-BQ_TABLE = os.getenv("BQ_TABLE", "trade")
-
-
-
 @dg.asset(
     partitions_def=staging_partition,
     deps=[
@@ -142,75 +131,3 @@ def staging_trade(context, gcs: GCSResource, bigquery_resource: BigQueryResource
             logger.info(f"Updated {job.num_dml_affected_rows} rows for month {month_bq}.")
         finally:
             client.delete_table(temp_table, not_found_ok=True)
-
-'''
-@dg.asset(deps=[download_xlsx], partitions_def=partitions)
-def update_values(context: dg.AssetExecutionContext, bigquery_resource: BigQueryResource, gcs: GCSResource) -> None:
-    keys = context.partition_key.keys_by_dimension
-    direction, month = keys["direction"], keys["month"]  
-
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", month):
-        raise ValueError(f"Unexpected month format (expected YYYY-MM-DD): {month}")
-
-    month_date = datetime.datetime.strptime(month, "%Y-%m-%d")
-    # month_format is interpolated into DDL/DML, so it must be strictly MON_YYYY
-    month_format = month_date.strftime("%b_%Y").upper()
-
-    file_name = constants.direction_dict[direction][1]
-    blob = gcs.get_client().bucket(constants.bucket_name).blob(f"{constants.destination_blob_name}/{file_name}")
-    values = read_month_values(
-        io.BytesIO(blob.download_as_bytes()), SHEET_NAMES[direction], month_date.strftime("%Y%b").upper()
-    )
-
-    with bigquery_resource.get_client() as client:
-        _load_values(client, month_format, values)
-
-
-def _load_values(client: bigquery.Client, month_format: str, values: pd.DataFrame) -> None:
-
-    table = f"{client.project}.{BQ_DATASET}.{BQ_TABLE}"
-    temp_table = f"{client.project}.{BQ_DATASET}._tmp_trade_{month_format}"
-
-    # Add the month column to the BigQuery table if it doesn't exist
-    client.query(f"ALTER TABLE `{table}` ADD COLUMN IF NOT EXISTS `{month_format}` NUMERIC").result()
-    logger.info(f"Executed Alter Table for column {month_format}.")
-
-    # Load the new values into a temporary table (auto-expires after 1 hour)
-    rows = [
-        {
-            "Commodity": str(row.Commodity),
-            "Country": str(row.Country),
-            "Direction": str(row.Direction),
-            "trade_value": str(row.trade_value),
-        }
-        for row in values.itertuples(index=False)
-    ]
-    load_config = bigquery.LoadJobConfig(
-        schema=[
-            bigquery.SchemaField("Commodity", "STRING"),
-            bigquery.SchemaField("Country", "STRING"),
-            bigquery.SchemaField("Direction", "STRING"),
-            bigquery.SchemaField("trade_value", "NUMERIC"),
-        ],
-        write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
-    )
-    client.load_table_from_json(rows, temp_table, job_config=load_config).result()
-    temp = client.get_table(temp_table)
-    temp.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
-    client.update_table(temp, ["expires"])
-
-    try:
-        query = f"""
-            UPDATE `{table}` AS t
-            SET `{month_format}` = s.trade_value
-            FROM `{temp_table}` AS s
-            WHERE t.Commodity = s.Commodity
-              AND t.Country = s.Country
-              AND t.Direction = s.Direction
-        """
-        job = client.query(query)
-        job.result()
-        logger.info(f"Updated {job.num_dml_affected_rows} rows for month {month_format}.")
-    finally:
-        client.delete_table(temp_table, not_found_ok=True)
-'''
