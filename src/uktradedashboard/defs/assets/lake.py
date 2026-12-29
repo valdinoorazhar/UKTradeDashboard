@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 @dg.asset(partitions_def=direction_partitions)
 def lake_trade(context, gcs: GCSResource):
     """Downloads an XLSX file from a URL and streams it directly to GCS."""
-    direction_key = context.partition_key['direction']
+    direction_key = context.partition_key
 
     url = constants.direction_dict[direction_key][0]
     file_name = constants.direction_dict[direction_key][1]
