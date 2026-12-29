@@ -9,3 +9,8 @@ monthly_partitions = dg.MonthlyPartitionsDefinition(
 )
 
 direction_partitions = dg.StaticPartitionsDefinition([constants.import_key, constants.export_key])
+
+staging_partition = dg.MultiPartitionsDefinition({
+    "direction": direction_partitions,
+    "month": monthly_partitions,
+})
