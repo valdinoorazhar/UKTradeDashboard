@@ -1,6 +1,5 @@
 import dagster as dg
 import logging
-from pathlib import Path
 import requests
 import io
 from uktradedashboard.defs.assets import constants
@@ -8,15 +7,13 @@ from uktradedashboard.defs.partitions import direction_partitions
 from dagster_gcp.gcs import GCSResource
 
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 
 @dg.asset(partitions_def=direction_partitions)
-def download_xlsx(context, gcs: GCSResource):
+def lake_trade(context, gcs: GCSResource):
     """Downloads an XLSX file from a URL and streams it directly to GCS."""
-
-    direction_key = context.partition_key
+    direction_key = context.partition_key['direction']
 
     url = constants.direction_dict[direction_key][0]
     file_name = constants.direction_dict[direction_key][1]
@@ -44,13 +41,3 @@ def download_xlsx(context, gcs: GCSResource):
 
     blob.upload_from_file(file_stream, content_type=content_type)
     logger.info(f"Successfully uploaded {url} to gs://{constants.bucket_name}/{constants.destination_blob_name}")
-
-'''
-@dg.asset
-def export_xlsx() -> None:
-    download_xlsx(constants.export_url, constants.export_file_name, constants.data_file_path)
-
-@dg.asset
-def import_xlsx() -> None:
-    download_xlsx(constants.import_url, constants.import_file_name, constants.data_file_path)
-'''
